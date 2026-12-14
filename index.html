@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Заказ</title>
+<style>
+:root{--bg:#eef2f1;--card:#fff;--ink:#14302c;--mut:#5d716d;--line:#d3dedb;--acc:#0f6b5c;--bad:#b3261e;--free:#18794e;--busy:#c62828}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:16px}
+h1{font-size:22px;margin:0 0 12px}h2{font-size:17px;margin:20px 0 8px}
+input,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:10px 12px;min-height:44px}
+button{cursor:pointer}
+.main{background:var(--acc);color:#fff;border-color:var(--acc)}
+.wide{width:100%;margin-bottom:8px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.table{min-height:88px;font-size:20px;font-weight:700;color:#fff;border:0}
+.table small{display:block;font-size:13px;font-weight:400}
+.free{background:var(--free)}.busy{background:var(--busy)}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)}
+.row span{flex:1}
+.total{font-size:22px;font-weight:700;display:flex;justify-content:space-between;margin:12px 0}
+.clear{width:100%;color:var(--bad);border-color:var(--bad);font-weight:700}
+.form{display:flex;gap:8px;flex-wrap:wrap}.form input{flex:1;min-width:110px}
+.menu{display:grid;gap:8px}.menu button{display:flex;justify-content:space-between;text-align:left}
+.top{position:sticky;top:0;background:var(--bg);padding:8px 0;z-index:2}
+nav{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}
+#msg{color:var(--mut);font-size:14px;min-height:20px;margin:8px 0}
+.warn{color:var(--bad);font-weight:700}
+</style>
+</head>
+<body>
+<main id="app">Жүктелуде…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+const sb = supabase.createClient('https://gdozknvdptvvxmdzkwmy.supabase.co', 'sb_publishable_6GH6txi5gkCSVRhA2UAWBQ_DlKD9nyQ');
+const ADMIN = 'diasold34@gmail.com;
+const DEF_MENU = [{n:'Плов',p:1800},{n:'Лағман',p:1700},{n:'Манты (5 дана)',p:1500},{n:'Шашлық',p:900},{n:'Самса',p:400},{n:'Салат',p:900},{n:'Шай (шәйнек)',p:500},{n:'Нан',p:150}];
+
+let user = null, S = {menu: DEF_MENU, count: 12, tables: {}}, view = 'tables', cur = null, askClear = false;
+const app = document.getElementById('app');
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const money = v => Number(v).toLocaleString('ru-RU') + ' ₸';
+const items = t => S.tables[t] || [];
+const sum = l => l.reduce((a, i) => a + i.p * i.q, 0);
+const msg = (t) => { const el = document.getElementById('msg'); if (el) el.textContent = t; };
+
+function daysLeft(iso) { return Math.ceil((new Date(iso) - new Date()) / 86400000); }
+
+async function boot() {
+  const { data } = await sb.auth.getSession();
+  if (data.session) { user = data.session.user; return enter(); }
+  login();
+}
+
+function login(err = '') {
+  app.innerHTML = `<h1>Кіру</h1>
+    <form id="lf">
+      <div class="form"><input id="em" type="email" placeholder="Пошта" autocomplete="username" required></div>
+      <div class="form" style="margin-top:8px"><input id="pw" type="password" placeholder="Пароль" autocomplete="current-password" required></div>
+      <button class="main wide" style="margin-top:12px">Кіру</button>
+    </form>
+    <p class="warn">${esc(err)}</p>`;
+  document.getElementById('lf').onsubmit = async e => {
+    e.preventDefault();
+    const { error } = await sb.auth.signInWithPassword({
+      email: document.getElementById('em').value.trim(),
+      password: document.getElementById('pw').value
+    });
+    if (error) return login('Пошта немесе пароль қате.');
+    const { data } = await sb.auth.getSession();
+    user = data.session.user;
+    enter();
+  };
+}
+
+async function enter() {
+  if (user.email === ADMIN) return admin();
+  const { data: sub } = await sb.from('subs').select('expires_at').eq('user_id', user.id).maybeSingle();
+  if (!sub || daysLeft(sub.expires_at) <= 0) return expired();
+  const { data: st } = await sb.from('state').select('data').eq('user_id', user.id).maybeSingle();
+  if (st && st.data && st.data.menu) S = { menu: st.data.menu, count: st.data.count || 12, tables: st.data.tables || {} };
+  waiter(sub.expires_at);
+}
+
+function expired() {
+  app.innerHTML = `<h1>Подписка аяқталды</h1><p class="warn">Мерзім өтті. Ұзарту үшін әкімшіге хабарласыңыз.</p>
+    <button class="wide" id="out">Шығу</button>`;
+  document.getElementById('out').onclick = () => sb.auth.signOut().then(() => location.reload());
+}
+
+function save() {
+  sb.from('state').upsert({ user_id: user.id, data: S }).then(({ error }) =>
+    msg(error ? 'Сақталмады: ' + error.message : 'Сақталды'));
+}
+
+function waiter(expires) {
+  const d = daysLeft(expires);
+  let h = `<div class="top"><nav>
+    <button data-a="go" data-v="tables" class="${view === 'tables' || view === 'order' ? 'main' : ''}">Үстелдер</button>
+    <button data-a="go" data-v="menu" class="${view === 'menu' ? 'main' : ''}">Мәзір</button>
+    <button data-a="out">Шығу</button></nav>
+    <p style="margin:0;color:var(--mut);font-size:14px">Подписка: ${d} күн қалды</p><p id="msg"></p></div>`;
+
+  if (view === 'tables') {
+    h += '<div class="grid">';
+    for (let t = 1; t <= S.count; t++) {
+      const s = sum(items('t' + t));
+      h += `<button class="table ${s ? 'busy' : 'free'}" data-a="open" data-i="${t}">${t}<small>${s ? money(s) : 'Бос'}</small></button>`;
+    }
+    h += '</div>';
+  } else if (view === 'order') {
+    const l = items('t' + cur);
+    h += `<h1>${cur}-үстел</h1>`;
+    h += l.map(i => `<div class="row"><span>${esc(i.n)}<br><small>${money(i.p * i.q)}</small></span>
+      <button data-a="dec" data-n="${esc(i.n)}" data-p="${i.p}">−</button><b>${i.q}</b>
+      <button data-a="inc" data-n="${esc(i.n)}" data-p="${i.p}">+</button></div>`).join('') || '<p>Заказ жоқ.</p>';
+    h += `<div class="total"><span>Барлығы</span><span>${money(sum(l))}</span></div>`;
+    if (l.length) h += `<button class="clear" data-a="clear">${askClear ? 'Растау: тазалау' : 'Үстелді тазалау'}</button>`;
+    h += `<h2>Мәзір</h2><div class="menu">${S.menu.map(m =>
+      `<button data-a="inc" data-n="${esc(m.n)}" data-p="${m.p}"><span>${esc(m.n)}</span><span>${money(m.p)}</span></button>`).join('')}</div>
+      <p><button class="wide" data-a="go" data-v="tables">‹ Үстелдерге оралу</button></p>`;
+  } else if (view === 'menu') {
+    h += `<h2>Үстел саны</h2><div class="form"><input id="cnt" type="number" value="${S.count}"><button data-a="count">Сақтау</button></div>
+      <h2>Тағам қосу</h2><div class="form"><input id="nm" placeholder="Атауы"><input id="pr" type="number" placeholder="Бағасы, ₸"><button class="main" data-a="add">Қосу</button></div>
+      ${S.menu.map((m, i) => `<div class="row"><span>${esc(m.n)}</span><span>${money(m.p)}</span><button data-a="del" data-i="${i}">Өшіру</button></div>`).join('')}`;
+  }
+  app.innerHTML = h;
+  if (view === 'menu') msg('');
+}
+
+app.onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const { a, i, n, p, v } = b.dataset;
+  if (a === 'out') return sb.auth.signOut().then(() => location.reload());
+  if (a === 'go') { view = v; cur = null; askClear = false; return refreshWaiter(); }
+  if (a === 'open') { cur = +i; view = 'order'; askClear = false; return refreshWaiter(); }
+  if (a === 'inc' || a === 'dec') {
+    const key = 't' + cur;
+    const l = items(key).map(x => ({ ...x }));
+    let it = l.find(x => x.n === n && x.p === +p);
+    if (!it) { it = { n, p: +p, q: 0 }; l.push(it); }
+    it.q += a === 'inc' ? 1 : -1;
+    S.tables[key] = l.filter(x => x.q > 0);
+    save();
+    return refreshWaiter();
+  }
+  if (a === 'clear') {
+    if (!askClear) { askClear = true; return refreshWaiter(); }
+    S.tables['t' + cur] = []; askClear = false; view = 'tables'; save(); return refreshWaiter();
+  }
+  if (a === 'count') {
+    const c = Math.round(+document.getElementById('cnt').value);
+    if (c > 0 && c <= 100) { S.count = c; save(); }
+    return refreshWaiter();
+  }
+  if (a === 'add') {
+    const name = document.getElementById('nm').value.trim();
+    const price = Math.round(+document.getElementById('pr').value);
+    if (!name || !(price > 0)) return msg('Атауы мен бағасын жазыңыз.');
+    S.menu = [...S.menu, { n: name, p: price }]; save(); return refreshWaiter();
+  }
+  if (a === 'del') { S.menu = S.menu.filter((_, k) => k !== +i); save(); return refreshWaiter(); }
+  if (a === 'ext') return extend(b.dataset.u);
+};
+
+// Keeps the expiry date and re-renders without a new login
+let expiresCache = null;
+async function refreshWaiter() {
+  const { data: sub } = await sb.from('subs').select('expires_at').eq('user_id', user.id).maybeSingle();
+  if (!sub || daysLeft(sub.expires_at) <= 0) return expired();
+  waiter(sub.expires_at);
+}
+
+async function admin() {
+  const { data: rows, error } = await sb.from('subs').select('user_id,email,expires_at').order('email');
+  if (error) { app.innerHTML = `<p class="warn">Қате: ${esc(error.message)}</p><button class="wide" id="out">Шығу</button>`; document.getElementById('out').onclick = () => sb.auth.signOut().then(() => location.reload()); return; }
+  app.innerHTML = `<div class="top"><h1>Әкімші</h1><button class="wide" id="out">Шығу</button><p id="msg"></p></div>
+    <p style="color:var(--mut);font-size:14px">Жаңа даяшы аккаунтын Supabase → Authentication → Users → Add user арқылы ашыңыз. Ол автоматты түрде 1 айлық мерзім алады.</p>
+    ${rows.filter(r => r.email !== ADMIN).map(r => {
+      const d = daysLeft(r.expires_at);
+      return `<div class="row"><span>${esc(r.email)}<br><small class="${d <= 0 ? 'warn' : ''}">${d <= 0 ? 'Мерзім бітті' : d + ' күн қалды'}</small></span>
+        <button data-a="ext" data-u="${r.user_id}">+1 ай</button></div>`;
+    }).join('') || '<p>Даяшы жоқ.</p>'}`;
+  document.getElementById('out').onclick = () => sb.auth.signOut().then(() => location.reload());
+  app.onclick = e => {
+    const b = e.target.closest('button[data-a="ext"]');
+    if (b) extend(b.dataset.u);
+  };
+}
+
+async function extend(uid) {
+  const { error } = await sb.rpc('extend_sub', { uid, months: 1 });
+  msg(error ? 'Қате: ' + error.message : 'Мерзім 1 айға ұзартылды');
+  if (!error) admin();
+}
+
+boot();
+</script>
+</body>
+</html>
+html>
